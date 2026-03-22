@@ -1,0 +1,293 @@
+"""
+AI Hub service layer implementation.
+Provides Generate Text (gentxt) and Generate Image (genimg) capabilities using the OpenAI SDK.
+Uses the Responses API (client.responses.create) for text generation.
+"""
+
+import asyncio
+import base64
+import io
+import logging
+from typing import AsyncGenerator, Optional
+
+from core.config import settings
+from openai import AsyncOpenAI
+from schemas.aihub import GenImgRequest, GenImgResponse, GenTxtRequest, GenTxtResponse
+
+logger = logging.getLogger(__name__)
+
+
+class InvalidImageInputError(ValueError):
+    """Raised when the provided image input cannot be parsed."""
+
+
+class AIHubService:
+    """AI Hub service class that wraps LLM calls based on the OpenAI SDK."""
+
+    def __init__(self, api_key: Optional[str] = None):
+        """
+        api_key: override the env APP_AI_KEY (used for non-owner users' own key).
+        Falls back to APP_AI_KEY from environment when not provided.
+        """
+        resolved_key = api_key or getattr(settings, "app_ai_key", None)
+        resolved_base = getattr(settings, "app_ai_base_url", None)
+
+        if not resolved_base or not resolved_key:
+            raise ValueError("AI service not configured. Set APP_AI_BASE_URL and APP_AI_KEY.")
+
+        self.client = AsyncOpenAI(
+            api_key=resolved_key,
+            base_url=resolved_base.rstrip("/"),
+        )
+
+    @staticmethod
+    def _is_codex_model(model: str) -> bool:
+        """Codex models use /v1/responses, not chat/completions."""
+        return "codex" in model.lower()
+
+    def _build_messages(self, request: GenTxtRequest) -> list[dict]:
+        messages = []
+        for msg in request.messages:
+            content = msg.content
+            if isinstance(content, list):
+                content = [item.model_dump() if hasattr(item, "model_dump") else item for item in content]
+            messages.append({"role": msg.role, "content": content})
+        return messages
+
+    def _messages_to_responses_input(self, messages: list[dict]) -> tuple[str, Optional[str]]:
+        """
+        Convert messages into Responses API format.
+        Returns (input_text, instructions) where instructions = system prompt.
+        """
+        system_parts = [m["content"] for m in messages if m["role"] == "system"]
+        user_parts = [m["content"] for m in messages if m["role"] != "system"]
+        instructions = "\n".join(str(p) for p in system_parts) if system_parts else None
+        input_text = "\n".join(str(p) for p in user_parts)
+        return input_text, instructions
+
+    async def gentxt(self, request: GenTxtRequest) -> GenTxtResponse:
+        """
+        Non-streaming generation.
+        - codex models  → /v1/responses
+        - other models  → /v1/chat/completions
+        """
+        messages = self._build_messages(request)
+        try:
+            if self._is_codex_model(request.model):
+                input_text, instructions = self._messages_to_responses_input(messages)
+                kwargs: dict = {"model": request.model, "input": input_text}
+                if instructions:
+                    kwargs["instructions"] = instructions
+                response = await self.client.responses.create(**kwargs)
+                content = response.output_text or ""
+                usage = None
+                if hasattr(response, "usage") and response.usage:
+                    usage = {
+                        "prompt_tokens": getattr(response.usage, "input_tokens", 0),
+                        "completion_tokens": getattr(response.usage, "output_tokens", 0),
+                        "total_tokens": getattr(response.usage, "total_tokens", 0),
+                    }
+            else:
+                response = await self.client.chat.completions.create(
+                    model=request.model,
+                    messages=messages,
+                )
+                content = response.choices[0].message.content or ""
+                usage = None
+                if response.usage:
+                    usage = {
+                        "prompt_tokens": response.usage.prompt_tokens,
+                        "completion_tokens": response.usage.completion_tokens,
+                        "total_tokens": response.usage.total_tokens,
+                    }
+            return GenTxtResponse(content=content, model=request.model, usage=usage)
+        except Exception as e:
+            logger.error(f"gentxt error: {e}")
+            raise
+
+    async def gentxt_stream(self, request: GenTxtRequest) -> AsyncGenerator[str, None]:
+        """
+        Streaming generation.
+        - codex models  → /v1/responses stream
+        - other models  → /v1/chat/completions stream
+        """
+        messages = self._build_messages(request)
+        try:
+            if self._is_codex_model(request.model):
+                input_text, instructions = self._messages_to_responses_input(messages)
+                kwargs: dict = {"model": request.model, "input": input_text}
+                if instructions:
+                    kwargs["instructions"] = instructions
+                async with self.client.responses.stream(**kwargs) as stream:
+                    async for event in stream:
+                        if event.type == "response.output_text.delta":
+                            delta = getattr(event, "delta", None)
+                            if delta:
+                                yield delta
+            else:
+                stream = await self.client.chat.completions.create(
+                    model=request.model,
+                    messages=messages,
+                    stream=True,
+                )
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta.content
+                    if delta:
+                        yield delta
+        except Exception as e:
+            logger.error(f"gentxt_stream error: {e}")
+            raise
+
+    @staticmethod
+    def _extract_image_ref(item: object) -> str:
+        """
+        Extract an image reference from an OpenAI-compatible genimg response item.
+
+        Prefer `url` (to avoid huge response bodies); if url is not available, fall back to `b64_json`
+        and wrap it as a base64 data URI.
+        Compatible with both dict items and SDK object items.
+        """
+        if isinstance(item, dict):
+            url = item.get("url")
+            if url:
+                return url
+            b64_json = item.get("b64_json")
+            if b64_json:
+                return f"data:image/png;base64,{b64_json}"
+        else:
+            url = getattr(item, "url", None)
+            if url:
+                return url
+            b64_json = getattr(item, "b64_json", None)
+            if b64_json:
+                return f"data:image/png;base64,{b64_json}"
+
+        raise RuntimeError("Neither url nor b64_json found in genimg response item")
+
+    @staticmethod
+    def _parse_data_uri(data_uri: str) -> tuple[bytes, str]:
+        """Parse a base64 data URI and return (bytes, content_type)."""
+        if "," not in data_uri:
+            raise InvalidImageInputError("Invalid data URI: missing ',' separator.")
+
+        header, b64_data = data_uri.split(",", 1)
+        content_type = "image/png"
+        if header.startswith("data:"):
+            meta = header[5:]
+            # Typical header: "image/png;base64"
+            if ";" in meta:
+                maybe_type = meta.split(";", 1)[0].strip()
+                if maybe_type:
+                    content_type = maybe_type
+            elif meta.strip():
+                content_type = meta.strip()
+
+        try:
+            return base64.b64decode(b64_data), content_type
+        except Exception as e:
+            raise InvalidImageInputError("Invalid base64 data in data URI.") from e
+
+    @staticmethod
+    def _filename_from_content_type(content_type: str, name_prefix: str = "image") -> str:
+        """Best-effort filename for in-memory uploads."""
+        ct = (content_type or "").lower()
+        ext = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/jpg": "jpg",
+            "image/webp": "webp",
+        }.get(ct, "png")
+        return f"{name_prefix}.{ext}"
+
+    async def _image_str_to_upload_file(self, image: str, name_prefix: str = "image") -> io.BytesIO:
+        """
+        Convert image input (base64 data URI) into an in-memory file object for uploads.
+
+        The OpenAI `images.edit` endpoint expects multipart file uploads; we keep the API JSON-only
+        by allowing clients to pass a base64 data URI, and converting it here.
+        """
+        image = (image or "").strip()
+        if not image:
+            raise InvalidImageInputError("Input image is empty.")
+
+        if image.startswith(("http://", "https://")):
+            raise InvalidImageInputError(
+                "URL input is not supported for image editing. Use a base64 data URI like `data:image/png;base64,...`."
+            )
+        if not image.startswith("data:"):
+            raise InvalidImageInputError(
+                "Only base64 data URI is supported for image editing. Example: `data:image/png;base64,...`."
+            )
+
+        image_bytes, content_type = self._parse_data_uri(image)
+
+        upload = io.BytesIO(image_bytes)
+        # openai SDK uses this name for multipart filename
+        upload.name = self._filename_from_content_type(content_type, name_prefix=name_prefix)  # type: ignore[attr-defined]
+        return upload
+
+    async def _image_input_to_upload_files(self, image_input: str | list[str]) -> list[io.BytesIO]:
+        """
+        Convert image input (single data URI or list of data URIs) into uploadable file objects.
+
+        Some OpenAI-compatible `images/edits` implementations support multiple input images.
+        """
+        images = [image_input] if isinstance(image_input, str) else image_input
+        if not images:
+            raise InvalidImageInputError("Input image list is empty.")
+
+        upload_files: list[io.BytesIO] = []
+        for idx, img in enumerate(images):
+            if not isinstance(img, str):
+                raise InvalidImageInputError("Each image must be a base64 data URI string.")
+            upload_files.append(await self._image_str_to_upload_file(img, name_prefix=f"image_{idx + 1}"))
+        return upload_files
+
+    async def genimg(self, request: GenImgRequest) -> GenImgResponse:
+        """
+        Generate Image API.
+
+        Args:
+            request: Generate image request parameters.
+
+        Returns:
+            GenImgResponse: generated image response, where `images` is a list of image refs (URL preferred; fallback to base64 data URI).
+        """
+        try:
+            # If an input image is provided, use the image editing endpoint (img2img).
+            if request.image:
+                image_files = await self._image_input_to_upload_files(request.image)
+                image_param = image_files[0] if len(image_files) == 1 else image_files
+                response = await self.client.images.edit(
+                    model=request.model,
+                    image=image_param,
+                    prompt=request.prompt,
+                    size=request.size,
+                    n=request.n,
+                )
+            else:
+                response = await self.client.images.generate(
+                    model=request.model,
+                    prompt=request.prompt,
+                    size=request.size,
+                    quality=request.quality,
+                    n=request.n,
+                )
+
+            revised_prompt = response.data[0].revised_prompt if response.data else None
+
+            if not response.data:
+                raise RuntimeError("Image generation returned empty result")
+
+            # Prefer URL to avoid huge response bodies; fallback to base64 data URI.
+            images = [self._extract_image_ref(item) for item in response.data]
+
+            return GenImgResponse(
+                images=images,
+                model=request.model,
+                revised_prompt=revised_prompt,
+            )
+
+        except Exception as e:
+            logger.error(f"genimg error: {e}")
+            raise

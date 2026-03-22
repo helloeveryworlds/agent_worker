@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: appuser
+      POSTGRES_DB: appdb
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appuser -d appdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      # Database - points to postgres service by service name
+      DATABASE_URL: postgresql://appuser@postgres:5432/appdb
+
+      # OpenAI API
+      # APP_AI_MODEL: set the exact model name your API key has access to (e.g. gpt-4.1, o4-mini)
+      APP_AI_BASE_URL: https://api.openai.com/v1
+      APP_AI_KEY: ${APP_AI_KEY}
+      APP_AI_MODEL: ${APP_AI_MODEL:-gpt-5.3-chat-latest}
+      APP_AI_CODE_MODEL: ${APP_AI_CODE_MODEL:-}
+
+      # JWT
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-secret-in-production}
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRE_MINUTES: 1440
+
+      # OIDC (required for login; leave empty to skip auth in dev)
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_SCOPE: openid email profile
+
+      # Owner account - this email uses APP_AI_KEY automatically (no user key required)
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
+
+      # URLs
+      FRONTEND_URL: http://localhost:3000
+
+      # Runtime flags
+      IS_LAMBDA: "false"
+      ENVIRONMENT: dev
+    volumes:
+      # Mount host Docker socket so backend can create sibling sandbox containers
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      # Docker-internal proxy target (service name, not localhost)
+      API_PROXY_TARGET: http://backend:8000
+      # Browser-accessible API URL (must be reachable from host machine)
+      VITE_API_BASE_URL: http://localhost:8000
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:

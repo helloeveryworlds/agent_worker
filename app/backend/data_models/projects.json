@@ -1,0 +1,55 @@
+{
+    "title": "projects",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "integer",
+            "description": "Primary key, auto-increment"
+        },
+        "user_id": {
+            "type": "string",
+            "description": "User ID who created the project"
+        },
+        "title": {
+            "type": "string",
+            "description": "Project title derived from the prompt"
+        },
+        "prompt": {
+            "type": "string",
+            "description": "Original user prompt/idea"
+        },
+        "status": {
+            "type": "string",
+            "description": "Project status: pending, building, completed, failed"
+        },
+        "generated_code": {
+            "type": "string",
+            "description": "The generated HTML/CSS/JS code as a single string"
+        },
+        "sandbox_port": {
+            "type": "integer",
+            "description": "Simulated sandbox port number"
+        },
+        "container_id": {
+            "type": "string",
+            "description": "Simulated Docker container ID"
+        },
+        "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp"
+        },
+        "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last update timestamp"
+        }
+    },
+    "required": [
+        "id",
+        "user_id",
+        "title",
+        "prompt",
+        "status"
+    ]
+}

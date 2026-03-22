@@ -1,0 +1,38 @@
+{
+    "title": "project_logs",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "integer",
+            "description": "Primary key, auto-increment"
+        },
+        "user_id": {
+            "type": "string",
+            "description": "User ID"
+        },
+        "project_id": {
+            "type": "integer",
+            "description": "Foreign key to projects table"
+        },
+        "message": {
+            "type": "string",
+            "description": "Log message content"
+        },
+        "log_type": {
+            "type": "string",
+            "description": "Log type: info, success, error, warning, system"
+        },
+        "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Log timestamp"
+        }
+    },
+    "required": [
+        "id",
+        "user_id",
+        "project_id",
+        "message",
+        "log_type"
+    ]
+}
