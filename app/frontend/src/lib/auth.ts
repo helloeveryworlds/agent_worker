@@ -54,6 +54,11 @@ class RPApi {
     return response.data;
   }
 
+  async apiDelete(path: string) {
+    const response = await this.client.delete(`${this.baseURL()}${path}`);
+    return response.data;
+  }
+
   baseURLPublic() {
     return this.baseURL();
   }

@@ -5,12 +5,14 @@ interface PreviewPanelProps {
   previewUrl: string | null;
   isBuilding: boolean;
   projectStatus: string;
+  previewKey?: number;
 }
 
 export default function PreviewPanel({
   previewUrl,
   isBuilding,
   projectStatus,
+  previewKey = 0,
 }: PreviewPanelProps) {
   const handleRefresh = () => {
     const iframe = document.getElementById(
@@ -66,11 +68,11 @@ export default function PreviewPanel({
       <div className="flex-1 relative">
         {previewUrl ? (
           <iframe
+            key={previewKey}
             id="preview-iframe"
             src={previewUrl}
             className="w-full h-full border-0"
             title="App Preview"
-            sandbox="allow-scripts allow-forms allow-popups allow-modals"
           />
         ) : (
           <div className="flex flex-col items-center justify-center h-full text-center p-6">

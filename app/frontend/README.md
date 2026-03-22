@@ -1,27 +1,27 @@
-# Shadcn-UI Template Usage Instructions
+# Frontend
 
-## technology stack
+## Tech Stack
 
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-All shadcn/ui components have been downloaded under `@/components/ui`.
+Vite + TypeScript + React + shadcn-ui + Tailwind CSS
 
 ## File Structure
 
-- `index.html` - HTML entry point
-- `vite.config.ts` - Vite configuration file
-- `tailwind.config.ts` - Tailwind CSS configuration file
-- `package.json` - NPM dependencies and scripts
-- `src/main.tsx` - Project entry point
-- `src/App.tsx` - Router component (imports pages and sets up routes)
-- `src/pages/Index.tsx` - Main page entry point (modify this file to build your UI)
-- `src/index.css` - Existing CSS configuration
+```
+src/
+├── pages/
+│   └── Index.tsx          # Main page: chat, SSE stream, project state, build flow
+├── components/
+│   ├── Header.tsx          # Top bar with project count and "My Projects" button
+│   ├── ChatPanel.tsx       # Left panel: chat messages, prompt input, plan review
+│   ├── TerminalPanel.tsx   # Middle panel: real-time build log stream
+│   ├── PreviewPanel.tsx    # Right panel: iframe preview of generated app (no sandbox)
+│   └── ProjectsDrawer.tsx  # Slide-out drawer: project list with Open + Delete buttons
+├── lib/
+│   ├── auth.ts             # RPApi class: email login, JWT storage, apiGet/Post/Patch/Delete
+│   └── config.ts           # Base URL helpers
+└── api/
+    └── settings.ts         # API key status / save / delete
+```
 
 ## Components
 

@@ -77,11 +77,13 @@ backend/
 │   └── user_api_key.py        # User API key management (PUT/GET/DELETE /api/v1/users/api-key)
 └── services/
     ├── auth.py                # get_or_create_user, issue_app_token, OIDC state helpers
-    ├── builder.py             # ManagerAgent, WorkerAgent, SandboxManager
+    ├── builder.py             # ManagerAgent, WorkerAgent, SandboxManager, SmokeTestAgent
     │                          #   ManagerAgent._generate_plan(prompt, key) → AI-generated 4-6 step plan
     │                          #   ManagerAgent._resolve_api_key() → owner env key or user stored key
     │                          #   SandboxManager.ensure_running(container_id) → start stopped container
     │                          #   build_project_stream reads plan from DB if already saved
+    │                          #   SmokeTestAgent.run(project_id, html) → analyze app, insert sample data,
+    │                          #     verify persistence, yield terminal_log + usage_guide SSE events
     ├── aihub.py               # OpenAI wrapper: codex → /v1/responses, chat → /v1/chat/completions
     └── user_settings.py       # Encrypt/store/retrieve per-user OpenAI API keys
 ```
@@ -106,8 +108,9 @@ Email-based login (no OIDC required):
 ## Project Persistence
 
 - All projects are saved in the `projects` table: `user_id`, `container_id`, `container_status`, `plan`
-- `GET /api/v1/builder/projects` — list all projects for current user
-- `POST /api/v1/builder/projects/{id}/resume` — start stopped container, return preview URL
+- `GET    /api/v1/builder/projects` — list all projects for current user
+- `DELETE /api/v1/builder/projects/{id}` — delete a project and all its data
+- `POST   /api/v1/builder/projects/{id}/resume` — start stopped container, return preview URL
 - `SandboxManager.ensure_running(container_id)` — starts a stopped Docker container
 
 ## Generated App Data Persistence

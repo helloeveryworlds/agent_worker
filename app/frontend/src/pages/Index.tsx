@@ -71,13 +71,22 @@ interface PlanUpdateEvent {
   timestamp: string;
 }
 
+interface UsageGuideEvent {
+  type: "usage_guide";
+  guide: string;
+  test_passed: boolean;
+  sample_added: boolean;
+  timestamp: string;
+}
+
 type SSEEvent =
   | TerminalLogEvent
   | FileChangeEvent
   | ServerStatusEvent
   | BuildCompleteEvent
   | BuildErrorEvent
-  | PlanUpdateEvent;
+  | PlanUpdateEvent
+  | UsageGuideEvent;
 
 // ---------- Helper: Get auth token from localStorage ----------
 function getAuthToken(): string | null {
@@ -103,6 +112,7 @@ export default function BuilderPage() {
   const [isPlanLoading, setIsPlanLoading] = useState(false);
   const [projects, setProjects] = useState<any[]>([]);
   const [projectsDrawerOpen, setProjectsDrawerOpen] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
 
   // IDE state
   const [fileTree, setFileTree] = useState<FileMap>({});
@@ -286,6 +296,7 @@ export default function BuilderPage() {
             ? event.preview_url
             : `${window.location.origin}${event.preview_url}`;
           setPreviewUrl(previewUrl);
+          setPreviewKey((k) => k + 1);
 
           // Check if this was an iteration (project was already "completed")
           let wasIteration = false;
@@ -343,6 +354,21 @@ export default function BuilderPage() {
           };
           setMessages((prev) => [...prev, errMsg]);
           toast.error("Update failed — you can try again.");
+          break;
+        }
+
+        case "usage_guide": {
+          const status = event.test_passed ? "✅" : "⚠️";
+          const sampleNote = event.sample_added
+            ? "\n\n_Sample data has been pre-loaded so you can see it working right away._"
+            : "";
+          const guideMsg: ChatMessage = {
+            id: `guide-${Date.now()}`,
+            role: "assistant",
+            content: `${status} **How to use your app:**\n\n${event.guide}${sampleNote}`,
+            timestamp: new Date(),
+          };
+          setMessages((prev) => [...prev, guideMsg]);
           break;
         }
       }
@@ -425,6 +451,7 @@ export default function BuilderPage() {
       if (currentProject && currentProject.status === "completed") {
         setIsBuilding(true);
         setIsStreaming(false);
+        setLogs([]);
         logIdRef.current = 0;
         connectSSE(currentProject.id, prompt);
         return;
@@ -516,6 +543,22 @@ export default function BuilderPage() {
     );
   }
 
+  const handleDeleteProject = async (projectId: number) => {
+    try {
+      await authApi.apiDelete(`/api/v1/builder/projects/${projectId}`);
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      if (currentProject?.id === projectId) {
+        setCurrentProject(null);
+        setPreviewUrl(null);
+        setMessages([]);
+        setLogs([]);
+      }
+      toast.success("Project deleted");
+    } catch {
+      toast.error("Failed to delete project");
+    }
+  };
+
   const handleOpenProject = async (projectId: number) => {
     try {
       const res = await authApi.apiPost(`/api/v1/builder/projects/${projectId}/resume`, {});
@@ -544,6 +587,7 @@ export default function BuilderPage() {
         onOpenChange={setProjectsDrawerOpen}
         projects={projects}
         onOpenProject={handleOpenProject}
+        onDeleteProject={handleDeleteProject}
       />
 
       <div className="flex-1 min-h-0">
@@ -611,6 +655,7 @@ export default function BuilderPage() {
               previewUrl={previewUrl}
               isBuilding={isBuilding}
               projectStatus={currentProject?.status || "idle"}
+              previewKey={previewKey}
             />
           </ResizablePanel>
         </ResizablePanelGroup>

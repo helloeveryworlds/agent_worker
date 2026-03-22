@@ -47,7 +47,7 @@ services:
       OWNER_EMAIL: ${OWNER_EMAIL:-}
 
       # URLs
-      FRONTEND_URL: http://localhost:3000
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
 
       # Runtime flags
       IS_LAMBDA: "false"
@@ -68,8 +68,8 @@ services:
     environment:
       # Docker-internal proxy target (service name, not localhost)
       API_PROXY_TARGET: http://backend:8000
-      # Browser-accessible API URL (must be reachable from host machine)
-      VITE_API_BASE_URL: http://localhost:8000
+      # Browser-accessible API URL - use same host (port 80), Vite proxy handles /api routing
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost}
     depends_on:
       - backend
 

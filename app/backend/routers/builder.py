@@ -451,6 +451,22 @@ border-top: 3px solid #6366F1; border-radius: 50%; animation: spin 1s linear inf
     )
 
 
+@router.delete("/projects/{project_id}", status_code=204)
+async def delete_project(
+    project_id: int,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a project and all its data."""
+    service = ProjectsService(db)
+    project = await service.get_by_id(project_id, user_id=str(current_user.id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    deleted = await service.delete(project_id, user_id=str(current_user.id))
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete project")
+
+
 @router.get("/projects", response_model=list[ProjectStatusResponse])
 async def list_projects(
     skip: int = Query(0, ge=0),

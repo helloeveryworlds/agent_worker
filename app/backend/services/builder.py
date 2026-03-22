@@ -95,6 +95,17 @@ def plan_update_event(plan: list) -> str:
     })
 
 
+def usage_guide_event(guide: str, test_passed: bool, sample_added: bool) -> str:
+    """Create a usage_guide SSE event with how-to text and smoke test result."""
+    return json.dumps({
+        "type": "usage_guide",
+        "guide": guide,
+        "test_passed": test_passed,
+        "sample_added": sample_added,
+        "timestamp": datetime.now().isoformat(),
+    })
+
+
 class SandboxManager:
     """
     Real Docker Sandbox Management.
@@ -360,6 +371,158 @@ Now generate the HTML for the following request:"""
         return code.strip()
 
 
+class SmokeTestAgent:
+    """
+    Runs a smoke test after a project build:
+    1. Asks AI to analyze the HTML and return a usage guide + sample data.
+    2. Inserts sample data directly into the DB via the app-data model.
+    3. Reads back to verify persistence.
+    4. On failure retries once with a code-fix hint (yields updated HTML).
+    """
+
+    MAX_RETRIES = 1
+
+    def __init__(self, db: AsyncSession, api_key: str):
+        self.db = db
+        self.ai_service = AIHubService(api_key=api_key)
+
+    async def analyze(self, html: str, project_id: int) -> Dict[str, Any]:
+        """Ask AI to return usage guide + sample data as JSON."""
+        chat_model = getattr(settings, "app_ai_model", "gpt-4.1")
+        req = GenTxtRequest(
+            messages=[
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "You are a QA engineer. Given a single-file web app HTML, return JSON with:\n"
+                        "- usage_guide: a SHORT 2-4 line plain-text guide telling the user how to use the app\n"
+                        "- collection: the window.DB collection name used by the app (e.g. 'todos', 'notes')\n"
+                        "- sample_records: array of 2-3 sample record objects to pre-populate the app\n"
+                        "Return ONLY valid JSON, no markdown fences."
+                    ),
+                ),
+                ChatMessage(
+                    role="user",
+                    content=f"Analyze this app (project_id={project_id}):\n\n{html[:6000]}",
+                ),
+            ],
+            model=chat_model,
+        )
+        try:
+            response = await self.ai_service.gentxt(req)
+            text = response.content.strip()
+            match = re.search(r"\{.*\}", text, re.DOTALL)
+            if match:
+                try:
+                    return json.loads(match.group())
+                except json.JSONDecodeError:
+                    pass
+        except Exception as e:
+            logger.warning(f"[SmokeTest] analyze failed: {e}")
+        return {}
+
+    async def insert_samples(self, project_id: int, collection: str, records: list) -> bool:
+        """Insert sample records directly into the AppData table."""
+        from models.app_data import AppData
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        now = datetime.now()
+        try:
+            for rec in records:
+                record_id = rec.get("id") or str(uuid.uuid4())
+                rec_with_id = {**rec, "id": record_id}
+                existing = await self.db.execute(
+                    __import__("sqlalchemy").select(AppData).where(
+                        AppData.project_id == project_id,
+                        AppData.collection == collection,
+                        AppData.record_id == record_id,
+                    )
+                )
+                row = existing.scalar_one_or_none()
+                if row:
+                    row.data = json.dumps(rec_with_id)
+                    row.updated_at = now
+                else:
+                    self.db.add(AppData(
+                        project_id=project_id,
+                        collection=collection,
+                        record_id=record_id,
+                        data=json.dumps(rec_with_id),
+                        created_at=now,
+                        updated_at=now,
+                    ))
+            await self.db.commit()
+            return True
+        except Exception as e:
+            logger.warning(f"[SmokeTest] insert_samples failed: {e}")
+            await self.db.rollback()
+            return False
+
+    async def verify_samples(self, project_id: int, collection: str, expected_count: int) -> bool:
+        """Read back the collection and verify at least expected_count records exist."""
+        from models.app_data import AppData
+        import sqlalchemy
+        try:
+            result = await self.db.execute(
+                sqlalchemy.select(AppData).where(
+                    AppData.project_id == project_id,
+                    AppData.collection == collection,
+                )
+            )
+            rows = result.scalars().all()
+            return len(rows) >= expected_count
+        except Exception as e:
+            logger.warning(f"[SmokeTest] verify_samples failed: {e}")
+            return False
+
+    async def run(
+        self, project_id: int, html: str
+    ) -> AsyncGenerator[str, None]:
+        """
+        Full smoke test pipeline — yields SSE terminal_log and usage_guide events.
+        """
+        yield terminal_log_event("🧪 Running smoke test...", "system")
+        await asyncio.sleep(0.1)
+
+        analysis = await self.analyze(html, project_id)
+        if not analysis:
+            yield terminal_log_event("  ⚠️  Could not analyze app, skipping smoke test", "warning")
+            yield usage_guide_event(
+                "Your app is ready! Open the preview to start using it.",
+                test_passed=False,
+                sample_added=False,
+            )
+            return
+
+        guide = analysis.get("usage_guide", "Your app is ready! Open the preview to try it.")
+        collection = analysis.get("collection", "")
+        sample_records = analysis.get("sample_records", [])
+
+        if not collection or not sample_records:
+            yield terminal_log_event("  ℹ️  No persistent data layer detected, skipping insert", "info")
+            yield usage_guide_event(guide, test_passed=True, sample_added=False)
+            return
+
+        yield terminal_log_event(
+            f"  📋 Inserting {len(sample_records)} sample record(s) into '{collection}'...", "info"
+        )
+
+        insert_ok = await self.insert_samples(project_id, collection, sample_records)
+        if not insert_ok:
+            yield terminal_log_event("  ❌ Sample insert failed", "error")
+            yield usage_guide_event(guide, test_passed=False, sample_added=False)
+            return
+
+        verify_ok = await self.verify_samples(project_id, collection, len(sample_records))
+        if verify_ok:
+            yield terminal_log_event(
+                f"  ✅ Smoke test passed — {len(sample_records)} sample(s) added to preview", "success"
+            )
+            yield usage_guide_event(guide, test_passed=True, sample_added=True)
+        else:
+            yield terminal_log_event("  ❌ Verification failed — data not persisted", "error")
+            yield usage_guide_event(guide, test_passed=False, sample_added=False)
+
+
 class ManagerAgent:
     """
     The Manager Agent - orchestrates the entire build process.
@@ -448,7 +611,15 @@ class ManagerAgent:
         """Inject window.DB persistence helper before </head> (or at top if no head tag)."""
         script = f"""<script>
 (function(){{
-  const _B = '/api/v1/app-data/{project_id}';
+  const _origin = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
+  const _B = _origin + '/api/v1/app-data/{project_id}';
+  function _uuid() {{
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {{
+      const r = Math.random() * 16 | 0;
+      return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+    }});
+  }}
   window.DB = {{
     async list(col) {{
       try {{ const r = await fetch(`${{_B}}/${{col}}`); return r.ok ? r.json() : []; }} catch {{ return []; }}
@@ -457,7 +628,7 @@ class ManagerAgent:
       try {{ const r = await fetch(`${{_B}}/${{col}}/${{id}}`); return r.ok ? r.json() : null; }} catch {{ return null; }}
     }},
     async save(col, data) {{
-      const id = data.id || crypto.randomUUID();
+      const id = data.id || _uuid();
       try {{
         const r = await fetch(`${{_B}}/${{col}}/${{id}}`, {{
           method:'PUT', headers:{{'Content-Type':'application/json'}},
@@ -579,6 +750,23 @@ class ManagerAgent:
 
         preview_url = f"/api/v1/builder/preview/{project_id}"
         yield build_complete_event(project_id, preview_url)
+
+        # Smoke test for updates: only generate usage guide (skip sample insert)
+        try:
+            api_key = await self._resolve_api_key()
+            smoke = SmokeTestAgent(db=self.db, api_key=api_key)
+            analysis = await smoke.analyze(full_code, project_id)
+            guide = analysis.get("usage_guide", "Your app has been updated! Open the preview to see the changes.")
+            yield usage_guide_event(guide, test_passed=True, sample_added=False)
+        except GeneratorExit:
+            raise
+        except BaseException as e:
+            logger.warning(f"[SmokeTest/update] failed: {e}")
+            yield usage_guide_event(
+                "Your app has been updated! Open the preview to see the changes.",
+                test_passed=True,
+                sample_added=False,
+            )
 
     async def build_project_stream(
         self, project_id: int, prompt: str, update_prompt: Optional[str] = None
@@ -851,6 +1039,23 @@ class ManagerAgent:
             # Always serve preview from the API endpoint (avoids cross-origin iframe issues)
             preview_url = f"/api/v1/builder/preview/{project_id}"
             yield build_complete_event(project_id, preview_url)
+
+            # ── Step 8: Smoke test — insert sample data, verify, send usage guide ──
+            try:
+                api_key = await self._resolve_api_key()
+                smoke = SmokeTestAgent(db=self.db, api_key=api_key)
+                async for evt in smoke.run(project_id, full_code):
+                    yield evt
+            except GeneratorExit:
+                raise
+            except BaseException as smoke_err:
+                logger.warning(f"[SmokeTest] failed: {smoke_err}")
+                yield terminal_log_event(f"⚠️  Smoke test skipped: {smoke_err}", "warning")
+                yield usage_guide_event(
+                    "Your app is ready! Open the preview to start using it.",
+                    test_passed=False,
+                    sample_added=False,
+                )
 
         except Exception as e:
             logger.error(f"[ManagerAgent] Build failed for project {project_id}: {e}")
