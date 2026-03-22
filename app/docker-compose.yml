@@ -46,6 +46,9 @@ services:
       # Owner account - this email uses APP_AI_KEY automatically (no user key required)
       OWNER_EMAIL: ${OWNER_EMAIL:-}
 
+      # Moss TTS
+      MOSS_TTS_API_KEY: ${MOSS_TTS_API_KEY:-}
+
       # URLs
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
 

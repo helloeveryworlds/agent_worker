@@ -73,7 +73,10 @@ backend/
 │   │                          #   GET  /api/v1/auth/me           — current user info
 │   │                          #   GET  /api/v1/auth/logout       — clear session
 │   │                          #   POST /api/v1/auth/dev-login    — dev-only email login (ENVIRONMENT=dev)
-│   ├── builder.py             # Builder endpoints (project create, SSE stream)
+│   ├── builder.py             # Builder endpoints (project create, SSE stream, delete)
+│   ├── tts.py                 # TTS proxy: POST /api/v1/tts/speak
+│   │                          #   accepts { text } → proxies to Moss-TTS → returns { audio_data (base64 WAV) }
+│   │                          #   API key read from MOSS_TTS_API_KEY env var
 │   └── user_api_key.py        # User API key management (PUT/GET/DELETE /api/v1/users/api-key)
 └── services/
     ├── auth.py                # get_or_create_user, issue_app_token, OIDC state helpers
@@ -109,6 +112,7 @@ Email-based login (no OIDC required):
 
 - All projects are saved in the `projects` table: `user_id`, `container_id`, `container_status`, `plan`
 - `GET    /api/v1/builder/projects` — list all projects for current user
+- `GET    /api/v1/builder/projects/{id}` — full project detail including `generated_code`
 - `DELETE /api/v1/builder/projects/{id}` — delete a project and all its data
 - `POST   /api/v1/builder/projects/{id}/resume` — start stopped container, return preview URL
 - `SandboxManager.ensure_running(container_id)` — starts a stopped Docker container

@@ -13,6 +13,7 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { authApi } from "@/lib/auth";
+import { speakText } from "@/lib/tts";
 
 interface ChatMessage {
   id: string;
@@ -369,6 +370,7 @@ export default function BuilderPage() {
             timestamp: new Date(),
           };
           setMessages((prev) => [...prev, guideMsg]);
+          speakText(event.guide);
           break;
         }
       }
@@ -561,15 +563,58 @@ export default function BuilderPage() {
 
   const handleOpenProject = async (projectId: number) => {
     try {
-      const res = await authApi.apiPost(`/api/v1/builder/projects/${projectId}/resume`, {});
-      if (res?.preview_url) {
-        const url = res.preview_url.startsWith("http")
-          ? res.preview_url
-          : `${window.location.origin}${res.preview_url}`;
+      // Resume container + fetch full project detail + logs in parallel
+      const [resumeRes, detail, logsRes] = await Promise.all([
+        authApi.apiPost(`/api/v1/builder/projects/${projectId}/resume`, {}),
+        authApi.apiGet(`/api/v1/builder/projects/${projectId}`),
+        authApi.apiGet(`/api/v1/builder/logs/${projectId}`, { skip: 0, limit: 200 }),
+      ]);
+
+      // Restore preview
+      if (resumeRes?.preview_url) {
+        const url = resumeRes.preview_url.startsWith("http")
+          ? resumeRes.preview_url
+          : `${window.location.origin}${resumeRes.preview_url}`;
         setPreviewUrl(url);
-        const p = projects.find((p) => p.id === projectId);
-        if (p) setCurrentProject({ id: p.id, title: p.title, status: p.status });
+        setPreviewKey((k) => k + 1);
       }
+
+      // Restore project info
+      if (detail) {
+        setCurrentProject({ id: detail.id, title: detail.title, status: detail.status });
+
+        // Restore file tree from generated code
+        if (detail.generated_code) {
+          setFileTree({ "public/index.html": detail.generated_code });
+          setActiveFilePath("public/index.html");
+        }
+      }
+
+      // Restore terminal logs
+      if (logsRes?.items?.length) {
+        logIdRef.current = 0;
+        const restored: import("@/components/TerminalPanel").StreamLog[] = logsRes.items.map(
+          (l: { message: string; log_type: string }) => ({
+            id: `log-${logIdRef.current++}`,
+            content: l.message,
+            type: (l.log_type as "info" | "success" | "error" | "warning" | "system") ?? "info",
+          })
+        );
+        setLogs(restored);
+      } else {
+        setLogs([]);
+      }
+
+      // Add a resume message in chat
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `resume-${Date.now()}`,
+          role: "assistant" as const,
+          content: `📂 **${detail?.title ?? "Project"}** resumed. Preview is ready.`,
+          timestamp: new Date(),
+        },
+      ]);
     } catch {
       toast.error("Failed to open project preview");
     }

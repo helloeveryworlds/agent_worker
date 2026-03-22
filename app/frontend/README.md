@@ -18,6 +18,7 @@ src/
 │   └── ProjectsDrawer.tsx  # Slide-out drawer: project list with Open + Delete buttons
 ├── lib/
 │   ├── auth.ts             # RPApi class: email login, JWT storage, apiGet/Post/Patch/Delete
+│   ├── tts.ts              # speakText(text): strips markdown, calls /api/v1/tts/speak, plays WAV
 │   └── config.ts           # Base URL helpers
 └── api/
     └── settings.ts         # API key status / save / delete

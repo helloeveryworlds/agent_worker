@@ -102,6 +102,11 @@ class UpdatePlanRequest(BaseModel):
     plan: List[str]
 
 
+class ProjectDetailResponse(ProjectStatusResponse):
+    """Full project detail including generated code (used by single-project endpoint)."""
+    generated_code: Optional[str] = None
+
+
 class ResumeResponse(BaseModel):
     project_id: int
     preview_url: str
@@ -399,17 +404,45 @@ async def get_project_status(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    return ProjectStatusResponse(
+    return ProjectDetailResponse(
         id=project.id,
         title=project.title,
         prompt=project.prompt,
         status=project.status,
         container_id=project.container_id,
         sandbox_port=project.sandbox_port,
-        has_preview=project.generated_code is not None
-        and len(project.generated_code) > 0,
+        has_preview=project.generated_code is not None and len(project.generated_code) > 0,
         created_at=project.created_at,
         updated_at=project.updated_at,
+        generated_code=project.generated_code,
+    )
+
+
+@router.get("/projects/{project_id}", response_model=ProjectDetailResponse)
+async def get_project_detail(
+    project_id: int,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get full project detail including generated code."""
+    service = ProjectsService(db)
+    project = await service.get_by_id(project_id, user_id=str(current_user.id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    return ProjectDetailResponse(
+        id=project.id,
+        title=project.title,
+        prompt=project.prompt,
+        status=project.status,
+        container_id=project.container_id,
+        sandbox_port=project.sandbox_port,
+        container_status=project.container_status,
+        plan=json.loads(project.plan) if project.plan else None,
+        has_preview=project.generated_code is not None and len(project.generated_code) > 0,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+        generated_code=project.generated_code,
     )
 
 
